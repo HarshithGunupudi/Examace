@@ -4,7 +4,8 @@ import time
 import hmac
 import hashlib
 from dotenv import load_dotenv
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+from authlib.integrations.flask_client import OAuth
 from google import genai
 from google.genai import types, errors
 from pydantic import BaseModel, Field
@@ -12,7 +13,18 @@ from pydantic import BaseModel, Field
 load_dotenv()
 
 app = Flask(__name__)
+app.secret_key = os.getenv("SECRET_KEY", "examace-dev-secret-key")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB max image upload
+
+# Google OAuth setup
+oauth = OAuth(app)
+google = oauth.register(
+    name="google",
+    client_id=os.getenv("GOOGLE_CLIENT_ID"),
+    client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
+    server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+    client_kwargs={"scope": "openid email profile"},
+)
 
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
@@ -85,6 +97,36 @@ def call_gemini_json(contents, schema):
                 last_error = e
                 break
     return None, str(last_error)
+
+
+@app.route("/login")
+def login():
+    redirect_uri = url_for("auth_callback", _external=True)
+    return google.authorize_redirect(redirect_uri)
+
+
+@app.route("/auth/callback")
+def auth_callback():
+    token = google.authorize_access_token()
+    user_info = token.get("userinfo")
+    if user_info:
+        session["user"] = {
+            "email": user_info["email"],
+            "name": user_info.get("name", "Student"),
+            "picture": user_info.get("picture", ""),
+        }
+    return redirect("/")
+
+
+@app.route("/logout")
+def logout():
+    session.pop("user", None)
+    return redirect("/")
+
+
+@app.route("/api/me")
+def api_me():
+    return jsonify(session.get("user") or {})
 
 
 @app.route("/")
