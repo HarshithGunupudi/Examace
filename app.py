@@ -115,15 +115,19 @@ def login():
 
 @app.route("/auth/callback")
 def auth_callback():
-    token = google.authorize_access_token()
-    user_info = token.get("userinfo")
-    if user_info:
-        session["user"] = {
-            "email": user_info["email"],
-            "name": user_info.get("name", "Student"),
-            "picture": user_info.get("picture", ""),
-        }
-    return redirect("/")
+    try:
+        token = google.authorize_access_token()
+        user_info = token.get("userinfo") or google.userinfo()
+        if user_info:
+            session["user"] = {
+                "email": user_info["email"],
+                "name": user_info.get("name", "Student"),
+                "picture": user_info.get("picture", ""),
+            }
+        return redirect("/")
+    except Exception as e:
+        print(f"[AUTH_ERROR] {repr(e)}")
+        return f"<h3>Login Error:</h3><pre>{e}</pre><br><a href='/login'>Try again</a>", 500
 
 
 @app.route("/logout")
