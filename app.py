@@ -1,6 +1,8 @@
 import os
 import json
 import time
+import hmac
+import hashlib
 from dotenv import load_dotenv
 from flask import Flask, render_template, request, jsonify
 from google import genai
@@ -10,7 +12,17 @@ from pydantic import BaseModel, Field
 load_dotenv()
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB max image upload
+
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+# Razorpay setup (optional until you add keys to .env & Render)
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
+razorpay_client = None
+if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
+    import razorpay
+    razorpay_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
 
 MODELS_TO_TRY = [
     "gemini-3.5-flash-lite",
@@ -18,55 +30,53 @@ MODELS_TO_TRY = [
     "gemini-helium",
 ]
 
-# Strict structured output schema
+PLANS = {
+    "exam_pass": {"amount": 29900, "label": "Exam Pass (Unlimited 30 Days)"},  # ₹299 in paise
+    "credit_pack": {"amount": 9900, "label": "50-Check Credit Pack"},         # ₹99 in paise
+}
+
+
+class RubricScores(BaseModel):
+    accuracy: int = Field(description="Score from 0 to 10 for factual/technical accuracy")
+    clarity: int = Field(description="Score from 0 to 10 for structure and clarity")
+    completeness: int = Field(description="Score from 0 to 10 for covering all key points")
+
+
 class EvaluationResult(BaseModel):
-    score: int = Field(description="Score from 0 to 10")
-    verdict: str = Field(description="Short 1-line summary (e.g., Pass, Needs Work, Strong)")
+    score: int = Field(description="Overall score from 0 to 10")
+    verdict: str = Field(description="Short 1-line verdict (e.g., Needs Work, Solid Pass, Exam Ready)")
+    rubric: RubricScores
     weak_areas: list[str] = Field(description="Specific mistakes or missing points")
-    step_by_step_fix: str = Field(description="Clear explanation and improved answer")
+    step_by_step_fix: str = Field(description="Clear explanation and an exam-ready improved answer")
     next_question: str = Field(description="One targeted follow-up question to drill the weak spot")
 
-@app.route("/")
-def index():
-    return render_template("index.html")
 
-@app.route("/evaluate", methods=["POST"])
-def evaluate():
-    data = request.get_json(silent=True) or {}
-    question = (data.get("question") or "").strip()
-    student_answer = (data.get("student_answer") or "").strip()
-    exam_type = (data.get("exam_type") or "Campus Placement / Technical").strip()
+class DoubtAnswer(BaseModel):
+    title: str = Field(description="Short 4-7 word concept title")
+    answer: str = Field(description="Clear answer following the requested mode and language")
+    key_points: list[str] = Field(description="3-5 crisp exam-ready bullet points to remember")
+    practice_question: str = Field(description="One follow-up question the student can try in the Answer Grader")
 
-    if not question or not student_answer:
-        return jsonify({"error": "Please enter both a question and your answer."}), 400
 
-    prompt = f"""
-You are a strict, helpful exam evaluator for: {exam_type}.
-Question: {question}
-Student Answer: {student_answer}
-
-Evaluate the student's answer objectively and return the exact schema requested.
-"""
-
+def call_gemini_json(contents, schema):
     last_error = None
     for model_name in MODELS_TO_TRY:
-        for attempt in range(2):  # Try each model up to 2 times
+        for attempt in range(2):
             try:
                 response = client.models.generate_content(
                     model=model_name,
-                    contents=prompt,
+                    contents=contents,
                     config=types.GenerateContentConfig(
-                        temperature=0,
+                        temperature=0 if schema == EvaluationResult else 0.3,
                         response_mime_type="application/json",
-                        response_schema=EvaluationResult,
+                        response_schema=schema,
                     ),
                 )
                 result = json.loads(response.text)
                 result["model_used"] = model_name
-                return jsonify(result)
+                return result, None
             except errors.APIError as e:
                 last_error = e
-                # Only retry/fallback on 503 (overloaded) or 429 (rate limit)
                 if getattr(e, "code", None) in (503, 429):
                     time.sleep(1.5 * (attempt + 1))
                     continue
@@ -74,8 +84,134 @@ Evaluate the student's answer objectively and return the exact schema requested.
             except Exception as e:
                 last_error = e
                 break
+    return None, str(last_error)
 
-    return jsonify({"error": f"All models are currently busy. Please try again in a few seconds. ({last_error})"}), 503
+
+@app.route("/")
+def index():
+    print(f"[VISIT] Home opened from {request.remote_addr}")
+    return render_template("index.html", razorpay_key_id=RAZORPAY_KEY_ID)
+
+
+@app.route("/evaluate", methods=["POST"])
+def evaluate():
+    if request.content_type and "multipart/form-data" in request.content_type:
+        exam_type = (request.form.get("exam_type") or "Campus Placement / Technical Interview").strip()
+        question = (request.form.get("question") or "").strip()
+        student_answer = (request.form.get("student_answer") or "").strip()
+        image_file = request.files.get("image")
+    else:
+        data = request.get_json(silent=True) or {}
+        exam_type = (data.get("exam_type") or "Campus Placement / Technical Interview").strip()
+        question = (data.get("question") or "").strip()
+        student_answer = (data.get("student_answer") or "").strip()
+        image_file = None
+
+    has_image = image_file and image_file.filename != ""
+    print(f"[EVAL] Track={exam_type} | HasImage={has_image}")
+
+    if not question and not has_image:
+        return jsonify({"error": "Please enter a question or upload a photo of it."}), 400
+    if not student_answer and not has_image:
+        return jsonify({"error": "Please enter your answer (or upload a photo of your written answer)."}), 400
+
+    prompt = f"""
+You are a strict, encouraging exam evaluator for: {exam_type}.
+Question: {question or "(Read the question from the attached image.)"}
+Student Answer: {student_answer or "(Read the student's answer from the attached image.)"}
+
+Grade objectively using the exact rubric and JSON schema requested.
+"""
+    contents = [prompt]
+    if has_image:
+        contents.append(types.Part.from_bytes(data=image_file.read(), mime_type=image_file.mimetype or "image/jpeg"))
+
+    result, err = call_gemini_json(contents, EvaluationResult)
+    if err:
+        return jsonify({"error": f"All models are currently busy. Please try again in a few seconds. ({err})"}), 503
+    return jsonify(result)
+
+
+@app.route("/ask", methods=["POST"])
+def ask():
+    data = request.get_json(silent=True) or {}
+    question = (data.get("question") or "").strip()
+    exam_type = (data.get("exam_type") or "Campus Placement / Technical Interview").strip()
+    mode = (data.get("mode") or "explain").strip()
+    language = (data.get("language") or "English").strip()
+
+    if not question:
+        return jsonify({"error": "Please type a question or doubt first."}), 400
+
+    print(f"[ASK] Track={exam_type} | Mode={mode} | Lang={language}")
+
+    mode_instructions = {
+        "explain": "Give a clear step-by-step explanation with one simple analogy or example.",
+        "hint": "Do NOT reveal the final answer directly. Give 2-3 progressive hints so the student can solve it themselves.",
+        "exam_ready": "Write a crisp, high-scoring model answer structured exactly how an examiner wants to read it.",
+    }.get(mode, "Give a clear step-by-step explanation.")
+
+    prompt = f"""
+You are an expert tutor for Indian students preparing for: {exam_type}.
+Student Question / Doubt: {question}
+Mode: {mode_instructions}
+Language: Respond in {language} (keep technical keywords in English even if Telugu is selected).
+
+Return the exact JSON schema requested.
+"""
+    result, err = call_gemini_json([prompt], DoubtAnswer)
+    if err:
+        return jsonify({"error": f"All models are currently busy. Please try again in a few seconds. ({err})"}), 503
+    return jsonify(result)
+
+
+@app.route("/create-order", methods=["POST"])
+def create_order():
+    if not razorpay_client:
+        return jsonify({"error": "Razorpay keys not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env / Render."}), 503
+
+    data = request.get_json(silent=True) or {}
+    plan_id = data.get("plan_id", "exam_pass")
+    plan = PLANS.get(plan_id)
+    if not plan:
+        return jsonify({"error": "Invalid plan selected."}), 400
+
+    order = razorpay_client.order.create({
+        "amount": plan["amount"],
+        "currency": "INR",
+        "payment_capture": 1,
+        "notes": {"plan_id": plan_id, "label": plan["label"]},
+    })
+    return jsonify({
+        "order_id": order["id"],
+        "amount": order["amount"],
+        "currency": order["currency"],
+        "key_id": RAZORPAY_KEY_ID,
+        "label": plan["label"],
+    })
+
+
+@app.route("/verify-payment", methods=["POST"])
+def verify_payment():
+    if not RAZORPAY_KEY_SECRET:
+        return jsonify({"error": "Payment secret not configured."}), 503
+
+    data = request.get_json(silent=True) or {}
+    order_id = data.get("razorpay_order_id", "")
+    payment_id = data.get("razorpay_payment_id", "")
+    signature = data.get("razorpay_signature", "")
+
+    generated = hmac.new(
+        RAZORPAY_KEY_SECRET.encode("utf-8"),
+        f"{order_id}|{payment_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if hmac.compare_digest(generated, signature):
+        print(f"[PAYMENT_VERIFIED] order={order_id} payment={payment_id}")
+        return jsonify({"status": "verified", "payment_id": payment_id})
+    return jsonify({"error": "Payment signature verification failed."}), 400
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
