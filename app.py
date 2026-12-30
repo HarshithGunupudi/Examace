@@ -146,10 +146,27 @@ def ask():
     print(f"[ASK] Track={exam_type} | Mode={mode} | Lang={language}")
 
     mode_instructions = {
-        "explain": "Give a clear step-by-step explanation with one simple analogy or example.",
-        "hint": "Do NOT reveal the final answer directly. Give 2-3 progressive hints so the student can solve it themselves.",
-        "exam_ready": "Write a crisp, high-scoring model answer structured exactly how an examiner wants to read it.",
-    }.get(mode, "Give a clear step-by-step explanation.")
+        "explain": (
+            "Give a rich, in-depth, detailed explanation (do NOT write a short 4-5 line paragraph). "
+            "Break it down clearly with:\n"
+            "1. Simple Overview (plain words)\n"
+            "2. Step-by-Step Deep Dive (cover every part thoroughly)\n"
+            "3. Real-Life Example or Analogy\n"
+            "4. Common Mistake to Avoid\n"
+            "5. Quick Revision Points"
+        ),
+        "hint": (
+            "Do NOT reveal the final answer directly. Give 3-4 progressive, structured hints "
+            "guiding the student on the concept, formula, and first step."
+        ),
+        "exam_ready": (
+            "Write a comprehensive, full-marks exam-ready answer structured clearly with:\n"
+            "1. Definition / Core Concept\n"
+            "2. Detailed Explanation / Steps\n"
+            "3. Worked Example or Code Snippet\n"
+            "4. Key Takeaways for 5-mark / 10-mark answers."
+        ),
+    }.get(mode, "Give a rich, in-depth step-by-step explanation with examples.")
 
     prompt = f"""
 You are an expert tutor for Indian students preparing for: {exam_type}.
@@ -157,6 +174,7 @@ Student Question / Doubt: {question}
 Mode: {mode_instructions}
 Language: Respond in {language} (keep technical keywords in English even if Telugu is selected).
 
+Formatting rule: Be thorough and detailed — avoid overly brief 4-5 line summaries.
 Return the exact JSON schema requested.
 """
     result, err = call_gemini_json([prompt], DoubtAnswer)
