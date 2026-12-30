@@ -62,6 +62,16 @@
           <span>⚡</span><span>Exam Pass &amp; Payments</span>
         </button>
       </nav>
+      <!-- Google Sign-In Button / User Display -->
+<div id="authBox" class="px-3 pb-3">
+  <a href="/login" id="loginBtn" style="display:flex; align-items:center; justify-content:center; gap:8px; background:#ffffff; color:#111827; padding:10px 14px; border-radius:10px; font-weight:600; text-decoration:none; font-size:13px;">
+    🔐 Sign in with Google
+  </a>
+  <div id="userInfo" style="display:none; font-size:13px; color:#e2e8f0; padding:8px 10px; background:rgba(255,255,255,0.06); border-radius:10px;">
+    <div id="userName" style="font-weight:600; margin-bottom:4px;"></div>
+    <a href="/logout" style="color:#f87171; text-decoration:none; font-size:12px;">Logout</a>
+  </div>
+</div>
     </div>
 
     <div class="p-4 border-t border-slate-800/80 space-y-2">
@@ -276,7 +286,15 @@
       history: "Practice History",
       pricing: "Exam Pass & Payments"
     };
-
+  fetch("/api/me")
+      .then(r => r.json())
+      .then(user => {
+        if (user && user.email) {
+          document.getElementById("loginBtn").style.display = "none";
+          document.getElementById("userInfo").style.display = "block";
+          document.getElementById("userName").textContent = user.name || user.email;
+        }
+      });
     const DEMOS = {
       python: { exam: "Campus Placement / Technical Interview", q: "What is the difference between '==' and 'is' in Python?", a: "Both are used to compare variables in Python and return True if they have the same value." },
       ielts: { exam: "IELTS Writing Task", q: "Some people think remote work is better than office work. Do you agree or disagree? (Write your intro)", a: "Nowadays many people work from home. I think it is very good because no traffic and you save money. Office is also okay sometimes." },
