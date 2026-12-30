@@ -12,9 +12,17 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
+from werkzeug.middleware.proxy_fix import ProxyFix
+
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 app.secret_key = os.getenv("SECRET_KEY", "examace-dev-secret-key")
-app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB max image upload
+app.config.update(
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_HTTPONLY=True,
+    MAX_CONTENT_LENGTH=5 * 1024 * 1024,
+)
 
 # Google OAuth setup
 oauth = OAuth(app)
@@ -101,7 +109,7 @@ def call_gemini_json(contents, schema):
 
 @app.route("/login")
 def login():
-    redirect_uri = url_for("auth_callback", _external=True)
+    redirect_uri = url_for("auth_callback", _external=True, _scheme="https")
     return google.authorize_redirect(redirect_uri)
 
 
